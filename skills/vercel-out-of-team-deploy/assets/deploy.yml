@@ -1,0 +1,59 @@
+name: Deploy to Vercel
+
+# Vercel blocks Git-integration / Deploy-Hook deployments whose commit author is not
+# a member of the Vercel team. To let out-of-team collaborators deploy, we build and
+# deploy with the Vercel CLI instead: the deployment is attributed to the VERCEL_TOKEN
+# owner (a team member), so the commit-author membership check never applies.
+#
+# Setup (one-time):
+#   1. `vercel link` locally → copy orgId / projectId from .vercel/project.json into env below.
+#   2. Vercel → Account Settings → Tokens → create a token scoped to the team → copy.
+#   3. GitHub → repo Settings → Secrets and variables → Actions → New secret:
+#      - VERCEL_TOKEN = <the token>
+#
+# main → production, stg → preview. Adjust the branches to match your strategy.
+
+on:
+  push:
+    branches: [main, stg]
+
+concurrency:
+  group: deploy-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  VERCEL_ORG_ID: <VERCEL_ORG_ID>          # from .vercel/project.json → orgId
+  VERCEL_PROJECT_ID: <VERCEL_PROJECT_ID>  # from .vercel/project.json → projectId
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20   # match the Node version your project builds with
+
+      - name: Install Vercel CLI
+        run: npm i -g vercel@latest
+
+      # --git-branch is only valid with --environment=preview; Vercel rejects it
+      # for production. Without it, env vars scoped to a specific preview branch
+      # are not downloaded.
+      - name: Pull Vercel environment
+        run: vercel pull --yes ${{ github.ref_name == 'main' && '--environment=production' || format('--environment=preview --git-branch={0}', github.ref_name) }} --token=${{ secrets.VERCEL_TOKEN }}
+
+      - name: Build project
+        run: vercel build ${{ github.ref_name == 'main' && '--prod' || '' }} --token=${{ secrets.VERCEL_TOKEN }}
+
+      - name: Deploy to Vercel
+        id: deploy
+        run: echo "url=$(vercel deploy --prebuilt ${{ github.ref_name == 'main' && '--prod' || '' }} --token=${{ secrets.VERCEL_TOKEN }})" >> "$GITHUB_OUTPUT"
+
+      # Preview deploys get a fresh random URL each push. Pin a stable domain so
+      # testers always hit the same URL. Remove this step if you don't need it.
+      - name: Alias preview to stable domain
+        if: github.ref_name == 'stg'
+        run: vercel alias set ${{ steps.deploy.outputs.url }} <STABLE_PREVIEW_DOMAIN> --scope=<TEAM_SLUG> --token=${{ secrets.VERCEL_TOKEN }}
